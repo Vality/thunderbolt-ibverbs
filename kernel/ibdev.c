@@ -192,11 +192,6 @@ static void tbv_rx_bad_header_parse_note(struct tbv_state *state,
 			    peer_id, rail_id, path_id, (unsigned long long)route);
 }
 
-struct tbv_ucontext {
-	struct ib_ucontext base;
-	struct tbv_state *owner;
-};
-
 struct tbv_pd {
 	struct ib_pd base;
 	struct tbv_state *owner;
@@ -8578,6 +8573,8 @@ static const struct ib_device_ops tbv_ibdev_ops = {
 	.destroy_ah = tbv_destroy_ah,
 	.create_cq = tbv_create_cq,
 	.destroy_cq = tbv_destroy_cq,
+	.mmap = tbv_mmap,
+	.mmap_free = tbv_mmap_free,
 	.create_qp = tbv_create_qp,
 	.destroy_qp = tbv_destroy_qp,
 	.modify_qp = tbv_modify_qp,

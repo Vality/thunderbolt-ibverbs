@@ -9,6 +9,7 @@
 #include <linux/workqueue.h>
 #include <rdma/ib_umem.h>
 #include <rdma/ib_verbs.h>
+#include "../proto/tbv_cq_shm.h"
 
 struct tbv_state;
 struct tbv_dmabuf_mr;
@@ -82,6 +83,16 @@ struct seq_file;
 
 #define TBV_IBDEV_MAX_CQE 4096
 
+struct tbv_ucontext {
+	struct ib_ucontext base;
+	struct tbv_state *owner;
+};
+
+struct tbv_cq_mmap_entry {
+	struct rdma_user_mmap_entry rdma_entry;
+	void *address;
+};
+
 /* Private layouts shared by object allocation and the data path. CQ entries
  * and notifications are protected by lock. MR lookup/closing is protected
  * by owner->verbs_mrs_xa; each data-path use holds refs until completion. */
@@ -89,14 +100,32 @@ struct tbv_cq {
 	struct ib_cq base;
 	struct tbv_state *owner;
 	spinlock_t lock;
+	/*
+	 * One vmalloc_user buffer holds the userspace-visible part of the CQ:
+	 * page 0 is the shared header, followed by the ib_uverbs_wc ring (the
+	 * uapi wire format) that the provider polls. The kernel's own ib_wc
+	 * ring (which carries the qp pointer that no uapi format can) is
+	 * kcalloc'd separately and is NEVER mapped to userspace. tail and
+	 * ovf_seen are PRIVATE indices; the only shared state is the pair of
+	 * monotonic totals in the header, so every field has exactly one
+	 * writer. See proto/tbv_cq_shm.h.
+	 */
+	struct tbv_cq_shm *shm;
 	struct ib_wc *entries;
+	struct ib_uverbs_wc *shm_ring;
 	u32 cqe;
-	u32 head;
-	u32 tail;
-	u32 count;
+	u32 tail;     /* next ring slot to write; producer-private */
+	u32 ovf_seen; /* ovf_seq this CQ's consumer has already reported */
 	bool notify_armed;
-	bool overflowed;
+	void *mmap_buf;
+	size_t mmap_len;
+	struct tbv_cq_mmap_entry *mmap_entry;
 };
+
+static inline u32 tbv_cq_pending(const struct tbv_cq *tcq)
+{
+	return READ_ONCE(tcq->shm->produced) - READ_ONCE(tcq->shm->consumed);
+}
 
 struct tbv_host_dma_map {
 	struct device *dev;
@@ -190,5 +219,7 @@ int tbv_cq_push(struct tbv_cq *tcq, const struct ib_wc *wc);
 int tbv_poll_cq(struct ib_cq *cq, int num_entries, struct ib_wc *wc);
 
 int tbv_req_notify_cq(struct ib_cq *cq, enum ib_cq_notify_flags flags);
+int tbv_mmap(struct ib_ucontext *context, struct vm_area_struct *vma);
+void tbv_mmap_free(struct rdma_user_mmap_entry *entry);
 
 #endif
