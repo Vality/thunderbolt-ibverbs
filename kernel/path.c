@@ -2893,7 +2893,8 @@ static void tbv_path_flush_tx_queue(struct tbv_path *path, int status)
 	}
 }
 
-void tbv_path_destroy(struct tbv_path *path, struct tb_xdomain *xd)
+void tbv_path_destroy(struct tbv_path *path, struct tb_xdomain *xd,
+		      bool disable_tunnel)
 {
 	bool tunnel_enabled = path->state == TBV_PATH_TUNNEL_ENABLED;
 	bool rings_started = tunnel_enabled ||
@@ -2904,7 +2905,7 @@ void tbv_path_destroy(struct tbv_path *path, struct tb_xdomain *xd)
 	cancel_delayed_work_sync(&path->tx_poll_work);
 	cancel_delayed_work_sync(&path->rx_supp_poll_work);
 
-	if (tunnel_enabled && xd) {
+	if (tunnel_enabled && xd && disable_tunnel) {
 		int ret = tbv_path_disable_tunnel(path, xd);
 
 		if (ret)
@@ -2915,6 +2916,10 @@ void tbv_path_destroy(struct tbv_path *path, struct tb_xdomain *xd)
 			tb_xdomain_release_in_hopid(xd, path->remote_transmit_path);
 			path->remote_transmit_path = -1;
 		}
+	} else if (tunnel_enabled && xd && path->remote_transmit_path >= 0) {
+		/* Core teardown already dropped the tunnel; just release hops. */
+		tb_xdomain_release_in_hopid(xd, path->remote_transmit_path);
+		path->remote_transmit_path = -1;
 	}
 	if (rings_started) {
 		/* The DMA-BUF engine may already have stopped these rings after

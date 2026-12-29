@@ -186,6 +186,8 @@ static int tbv_service_probe(struct tb_service *svc,
 	return 0;
 
 err_remove_rail:
+	pr_warn("service id=%d key=%s lane=%u route=0x%llx rail setup failed: %d (leaving other rails untouched)\n",
+		svc->id, svc->key, native_lane, xd->route, ret);
 	tbv_peer_remove_rail(rail);
 err_put_peer:
 	tbv_peer_put(tbv_service_state, peer);
@@ -194,15 +196,65 @@ err_free_binding:
 	return ret;
 }
 
+struct tbv_service_teardown {
+	struct work_struct work;
+	struct tbv_state *state;
+	struct tbv_peer *peer;
+	struct tbv_rail *rail;
+	bool disable_tunnel;
+};
+
+/*
+ * Rail teardown runs from the driver workqueue, never inline from the
+ * Thunderbolt service .remove callback.  The core invokes .remove under
+ * tb->lock (tb_domain_remove -> tb_stop -> tb_switch_remove ->
+ * tb_xdomain_remove), while the rail's native_work may be blocked inside
+ * tb_approve_xdomain_paths() waiting for that same tb->lock.  Waiting for
+ * the work (cancel_delayed_work_sync) or calling tb_xdomain_disable_paths()
+ * inline from .remove therefore deadlocks against the core.  Queue the
+ * teardown, return immediately so tb->lock is released, and let the worker
+ * finish the cleanup (the peer keeps its xdomain reference alive).
+ */
+static void tbv_service_teardown_work(struct work_struct *work)
+{
+	struct tbv_service_teardown *t =
+		container_of(work, struct tbv_service_teardown, work);
+
+	if (t->disable_tunnel)
+		tbv_peer_remove_rail(t->rail);
+	else
+		tbv_peer_remove_rail_core(t->rail);
+	tbv_peer_put(t->state, t->peer);
+	kfree(t);
+}
+
 static void tbv_service_remove(struct tb_service *svc)
 {
 	struct tbv_service_binding *binding = tb_service_get_drvdata(svc);
+	struct tbv_service_teardown *t;
 
-	if (tbv_service_state && binding) {
+	tb_service_set_drvdata(svc, NULL);
+	if (!binding)
+		return;
+
+	if (tbv_service_state && tbv_service_state->workqueue) {
+		t = kzalloc(sizeof(*t), GFP_KERNEL);
+		if (t) {
+			t->state = tbv_service_state;
+			t->peer = binding->peer;
+			t->rail = binding->rail;
+			t->disable_tunnel = tbv_service_state->services_unloading;
+			INIT_WORK(&t->work, tbv_service_teardown_work);
+			queue_work(t->state->workqueue, &t->work);
+			kfree(binding);
+			return;
+		}
+	}
+
+	if (tbv_service_state) {
 		tbv_peer_remove_rail(binding->rail);
 		tbv_peer_put(tbv_service_state, binding->peer);
 	}
-	tb_service_set_drvdata(svc, NULL);
 	kfree(binding);
 }
 
@@ -225,14 +277,12 @@ static void tbv_service_shutdown(struct tb_service *svc)
 	if (!tbv_service_state || !binding)
 		return;
 	rail = binding->rail;
-	mutex_lock(&tbv_service_state->lock);
-	rail->removing = true;
-	mutex_unlock(&tbv_service_state->lock);
-	tbv_control_stop(binding->peer);
+	if (tbv_peer_mark_rail_removing(rail))
+		tbv_control_stop(binding->peer);
 	tbv_native_control_cancel_rail(rail);
 	ret = tbv_dmabuf_quiesce_rail(rail);
 	if (!ret)
-		tbv_path_destroy(&rail->path, binding->peer->xd);
+		tbv_path_destroy(&rail->path, binding->peer->xd, true);
 	dev_info(&svc->dev, "shutdown: rings stopped%s, status %d\n",
 		 ret ? "" : " and freed", ret);
 }
@@ -373,6 +423,7 @@ int tbv_services_start(struct tbv_state *state, bool bind_services,
 {
 	int ret;
 
+	state->services_unloading = false;
 	state->allocate_rings = service_cfg->allocate_rings;
 	state->start_rings = service_cfg->start_rings;
 	state->negotiate_native = service_cfg->negotiate_native;
@@ -411,6 +462,7 @@ err_clear:
 
 void tbv_services_stop(struct tbv_state *state)
 {
+	state->services_unloading = true;
 	if (state->services_registered) {
 		tb_unregister_service_driver(&tbv_service_driver);
 		state->services_registered = false;
@@ -418,6 +470,11 @@ void tbv_services_stop(struct tbv_state *state)
 
 	tbv_native_control_stop(state);
 	tbv_unregister_native_dirs(state);
+
+	/* Drain service_remove teardown works queued while unregistering the
+	 * service driver, before module exit tears the state down. */
+	if (state->workqueue)
+		flush_workqueue(state->workqueue);
 
 	tbv_service_state = NULL;
 }

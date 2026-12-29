@@ -367,6 +367,7 @@ struct tbv_state {
 	u32 native_domain_mask;
 	bool register_verbs;
 	bool services_registered;
+	bool services_unloading;
 	bool verbs_registered;
 	bool native_control_registered;
 	bool native_control_source_aware;
@@ -481,6 +482,8 @@ struct tbv_rail *tbv_peer_add_rail(struct tbv_peer *peer,
 				   const struct tbv_rail_key *key,
 				   u32 native_lane);
 void tbv_peer_remove_rail(struct tbv_rail *rail);
+void tbv_peer_remove_rail_core(struct tbv_rail *rail);
+bool tbv_peer_mark_rail_removing(struct tbv_rail *rail);
 void tbv_rail_put(struct tbv_rail *rail);
 void tbv_path_default_config(struct tbv_path_config *cfg);
 void tbv_path_init_optional_symbols(void);
@@ -524,7 +527,8 @@ void tbv_path_kick_tx(struct tbv_path *path);
 void tbv_path_cancel_data_done_ctx(struct tbv_path *path,
 				   tbv_path_tx_done_fn done, void *done_ctx);
 void tbv_path_cancel_data_owner_ctx(struct tbv_path *path, void *owner_ctx);
-void tbv_path_destroy(struct tbv_path *path, struct tb_xdomain *xd);
+void tbv_path_destroy(struct tbv_path *path, struct tb_xdomain *xd,
+		      bool disable_tunnel);
 
 int tbv_native_validate_config(const struct tbv_cfg_link *link);
 int tbv_link_activate_config(struct tbv_state *state, const char *name,

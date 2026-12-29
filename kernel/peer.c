@@ -186,7 +186,56 @@ struct tbv_rail *tbv_peer_add_rail(struct tbv_peer *peer,
 	return rail;
 }
 
+/*
+ * Mark a rail as removing and report whether it was the peer's last live
+ * rail.  The peer-wide dmabuf control channel is shared by all rails of the
+ * peer: stopping it while another rail is still alive (for example when a
+ * second-service probe on a 10G xdomain failed and its error path removes
+ * only the failed rail) would set peer->dmabuf_control_dead and break
+ * descriptor_ready/create_qp on the surviving rail.
+ */
+bool tbv_peer_mark_rail_removing(struct tbv_rail *rail)
+{
+	struct tbv_peer *peer = rail->peer;
+	struct tbv_rail *pos;
+	bool last = true;
+
+	mutex_lock(&peer->state->lock);
+	rail->removing = true;
+	list_for_each_entry(pos, &peer->rails, node) {
+		if (pos != rail && !READ_ONCE(pos->removing)) {
+			last = false;
+			break;
+		}
+	}
+	mutex_unlock(&peer->state->lock);
+
+	return last;
+}
+
+static void tbv_peer_remove_rail_ex(struct tbv_rail *rail,
+				    bool disable_tunnel);
+
 void tbv_peer_remove_rail(struct tbv_rail *rail)
+{
+	tbv_peer_remove_rail_ex(rail, true);
+}
+
+/*
+ * Core teardown variant used by tbv_service_remove(): the Thunderbolt core
+ * calls the service .remove callback under tb->lock (tb_domain_remove ->
+ * tb_stop) and has already deactivated DMA tunnels.  Calling
+ * tb_xdomain_disable_paths() from that context would deadlock on tb->lock,
+ * so tunnel disable is skipped here; the teardown itself must run from a
+ * workqueue after tb->lock is released (see tbv_service_remove).
+ */
+void tbv_peer_remove_rail_core(struct tbv_rail *rail)
+{
+	tbv_peer_remove_rail_ex(rail, false);
+}
+
+static void tbv_peer_remove_rail_ex(struct tbv_rail *rail,
+				    bool disable_tunnel)
 {
 	struct tbv_peer *peer;
 
@@ -205,10 +254,8 @@ void tbv_peer_remove_rail(struct tbv_rail *rail)
 	 * completes -- there is never a window where a rail "exists but
 	 * isn't reachable through peer->rails".
 	 */
-	mutex_lock(&peer->state->lock);
-	rail->removing = true;
-	mutex_unlock(&peer->state->lock);
-	tbv_control_stop(peer);
+	if (tbv_peer_mark_rail_removing(rail))
+		tbv_control_stop(peer);
 
 	/*
 	 * Tear down the per-rail ib_device (if any) before the path. Any QPs
@@ -238,7 +285,7 @@ void tbv_peer_remove_rail(struct tbv_rail *rail)
 	}
 	mutex_unlock(&peer->state->lock);
 
-	tbv_path_destroy(&rail->path, peer->xd);
+	tbv_path_destroy(&rail->path, peer->xd, disable_tunnel);
 	ida_free(&peer->rail_ids, rail->rail_id);
 	kfree(rail);
 }
