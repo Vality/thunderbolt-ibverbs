@@ -1214,7 +1214,7 @@ static int tbv_path_alloc_frames(struct tbv_path *path, bool tx)
 		return -EPROBE_DEFER;
 	}
 
-	frames = kcalloc(count, sizeof(*frames), GFP_KERNEL);
+	frames = kvcalloc(count, sizeof(*frames), GFP_KERNEL);
 	if (!frames)
 		return -ENOMEM;
 
@@ -1262,7 +1262,7 @@ err:
 			kfree(f->buf);
 		}
 	}
-	kfree(frames);
+	kvfree(frames);
 	return ret;
 }
 
@@ -1304,7 +1304,7 @@ static void tbv_path_free_frames(struct tbv_path *path, bool tx)
 		path->rx_frames = NULL;
 		path->rx_frame_count = 0;
 	}
-	kfree(frames);
+	kvfree(frames);
 }
 
 static int tbv_path_alloc_control_packets(struct tbv_path *path)
@@ -1313,7 +1313,7 @@ static int tbv_path_alloc_control_packets(struct tbv_path *path)
 	u32 count = tbv_path_control_packet_count(path);
 	u32 i;
 
-	packets = kcalloc(count, sizeof(*packets), GFP_KERNEL);
+	packets = kvcalloc(count, sizeof(*packets), GFP_KERNEL);
 	if (!packets)
 		return -ENOMEM;
 
@@ -1337,7 +1337,7 @@ static int tbv_path_alloc_control_packets(struct tbv_path *path)
 
 static void tbv_path_free_control_packets(struct tbv_path *path)
 {
-	kfree(path->tx_control_packets);
+	kvfree(path->tx_control_packets);
 	path->tx_control_packets = NULL;
 	path->tx_control_packet_count = 0;
 	path->tx_control_queued = 0;
