@@ -11,6 +11,7 @@
 #include <linux/idr.h>
 #include <linux/in6.h>
 #include <linux/ip.h>
+#include <linux/jhash.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/mmzone.h>
@@ -8594,6 +8595,8 @@ static const struct ib_device_ops tbv_ibdev_ops = {
 	INIT_RDMA_OBJ_SIZE(ib_qp, tbv_qp, base),
 };
 
+static u32 tbv_link_identity(const struct tbv_rail *rail);
+
 static int tbv_ibdev_register_one(struct tbv_state *state,
 				  struct tbv_rail *rail,
 				  const char *name,
@@ -8678,6 +8681,37 @@ static int tbv_ibdev_register_one(struct tbv_state *state,
 }
 
 /*
+ * Symmetric, reload-stable link identity: hash of the unordered pair of the
+ * two endpoints' domain UUIDs. Both ends of a cable see the same pair, so
+ * they compute the same value; the UUIDs are host properties, so the value
+ * is stable across module reloads. Returns 0 when UUIDs are unavailable.
+ *
+ * Local cluster patch from node 192.168.0.67 (/var/tmp/thunderbolt-ibverbs),
+ * carried on top of donnerkeule's naming logic so RCCL can match the two
+ * ends of a cable by device name.
+ */
+static u32 tbv_link_identity(const struct tbv_rail *rail)
+{
+	const uuid_t *lu, *ru;
+	u32 words[8];
+
+	if (!rail || !rail->peer || !rail->peer->xd)
+		return 0;
+	lu = rail->peer->xd->local_uuid;
+	ru = rail->peer->xd->remote_uuid;
+	if (!lu || !ru)
+		return 0;
+	if (memcmp(lu, ru, sizeof(uuid_t)) <= 0) {
+		memcpy(&words[0], lu, sizeof(uuid_t));
+		memcpy(&words[4], ru, sizeof(uuid_t));
+	} else {
+		memcpy(&words[0], ru, sizeof(uuid_t));
+		memcpy(&words[4], lu, sizeof(uuid_t));
+	}
+	return jhash2(words, ARRAY_SIZE(words), 0x544256);
+}
+
+/*
  * Compute the deterministic ib_device name suffix for a per-lane rail.
  *
  * The historical commit (module/ ca70710) called out that probe-order
@@ -8690,6 +8724,7 @@ static int tbv_ibdev_register_one(struct tbv_state *state,
 static int tbv_ibdev_rail_name_index(const struct tbv_rail *rail)
 {
 	int domain_idx;
+	u32 id;
 
 	if (!rail || !rail->peer)
 		return -ENODEV;
@@ -8701,6 +8736,16 @@ static int tbv_ibdev_rail_name_index(const struct tbv_rail *rail)
 	}
 	if (!rail->peer->xd->tb)
 		return -ENODEV;
+
+	/*
+	 * Prefer the symmetric link identity so the two ends of a cable get the
+	 * same name (RCCL matches remote devices by name). rail_id is also
+	 * symmetric per link (it is folded into the GUID too), unlike
+	 * native_lane which is assigned per end.
+	 */
+	id = tbv_link_identity(rail);
+	if (id)
+		return (int)(id % 2000) * 8 + (int)(rail->rail_id & 7);
 
 	domain_idx = rail->peer->xd->tb->index;
 	if (domain_idx < 0)
