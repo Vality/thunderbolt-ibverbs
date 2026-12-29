@@ -7,6 +7,15 @@
 > [!WARNING]
 > Research driver — not hardened for production or untrusted peers.
 
+> [!NOTE]
+> **Internal merged fork (Vality, branch `internal/merged`).** This tree is
+> donnerkeule main plus upstream PRs #88 and #76, selected `pleite`
+> hardening commits and the local `tbv_link_identity` naming patch. See
+> [`MERGE-NOTES.md`](MERGE-NOTES.md) for the commit lineage/conflict log and
+> [`CREDITS.md`](CREDITS.md) for authorship/licensing. Known unresolved
+> issue: upstream #92 (dmabuf rails stop ~8100 s uptime, credit release
+> -107, on donnerkeule bc3fee1 / 0.4.0).
+
 ![Two Strix Halo hosts connected over USB4](docs/img/strix-strix.jpeg)
 
 ## Build and Install with DKMS
