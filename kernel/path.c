@@ -1411,7 +1411,17 @@ int tbv_path_alloc_rings(struct tbv_path *path, struct tb_xdomain *xd,
 						 path->cfg.tx_ring_size,
 						 path->cfg.tx_flags);
 	if (!path->tx_ring) {
-		ret = -ENOMEM;
+		/*
+		 * tb_ring_alloc_tx() returns NULL both when the allocation
+		 * fails and when nhi_alloc_hop() cannot find a free NHI hop
+		 * (kernel logs "invalid hop: -1").  On small-hop controllers
+		 * (AMD USB4) the second native lane easily exhausts the hop
+		 * pool when thunderbolt_net is also bound.  Report -ENOSPC so
+		 * callers/logs stop blaming memory.
+		 */
+		pr_warn_ratelimited("TX ring alloc failed (hop=%d size=%d): NHI hop pool exhausted? see 'invalid hop' in kernel log; blacklist thunderbolt_net\n",
+				    tx_hop, path->cfg.tx_ring_size);
+		ret = -ENOSPC;
 		goto err_in_hop;
 	}
 
@@ -1439,7 +1449,9 @@ int tbv_path_alloc_rings(struct tbv_path *path, struct tb_xdomain *xd,
 						 path->cfg.eof_mask,
 						 NULL, NULL);
 	if (!path->rx_ring) {
-		ret = -ENOMEM;
+		pr_warn_ratelimited("RX ring alloc failed (hop=%d size=%d): NHI hop pool exhausted? see 'invalid hop' in kernel log; blacklist thunderbolt_net\n",
+				    rx_hop, path->cfg.rx_ring_size);
+		ret = -ENOSPC;
 		goto err_out_hop;
 	}
 	path->local_rx_hop = path->rx_ring->hop;
