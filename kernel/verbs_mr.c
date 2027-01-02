@@ -610,14 +610,16 @@ struct ib_mr *tbv_reg_user_mr_dmabuf(struct ib_pd *pd, u64 offset,
 	if (dmah)
 		return ERR_PTR(-EOPNOTSUPP);
 #endif
-	/* IB_ACCESS_REMOTE_READ is accepted because RCCL registers its DMA-BUF
-	 * MRs with LOCAL_WRITE|REMOTE_WRITE|REMOTE_READ and aborts the whole
-	 * communicator if registration is refused. The DMA-BUF data path itself
-	 * is write-only (RDMA READ posting is still rejected in dmabuf mode in
-	 * ibdev.c); the flag only makes the registration succeed. */
+	/* IB_ACCESS_REMOTE_READ / REMOTE_ATOMIC are accepted because RCCL
+	 * registers its DMA-BUF MRs with
+	 * LOCAL_WRITE|REMOTE_WRITE|REMOTE_READ|REMOTE_ATOMIC and aborts the
+	 * whole communicator if registration is refused. The DMA-BUF data path
+	 * itself is write-only (RDMA READ posting is still rejected in dmabuf
+	 * mode in ibdev.c, and no atomics are executed); these flags only make
+	 * the registration succeed. */
 	if (!tbv_dmabuf_verbs_enabled() ||
 	    access & ~(IB_ACCESS_LOCAL_WRITE | IB_ACCESS_REMOTE_WRITE |
-		       IB_ACCESS_REMOTE_READ))
+		       IB_ACCESS_REMOTE_READ | IB_ACCESS_REMOTE_ATOMIC))
 		return ERR_PTR(-EOPNOTSUPP);
 	if (!length || virt_addr % PAGE_SIZE ||
 	    check_add_overflow(virt_addr, length, &end) ||
