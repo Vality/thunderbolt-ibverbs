@@ -351,7 +351,7 @@ int tbv_umem_iova_to_addr(struct tbv_mr *mr, u64 iova, size_t len,
 	u64 mr_iova_end;
 	u64 addr;
 
-	if (mr->dma_mr || mr->dmabuf)
+	if (mr->dma_mr)
 		return -EOPNOTSUPP;
 	if (check_add_overflow(iova, (u64)len, &iova_end))
 		return -EINVAL;
@@ -359,6 +359,12 @@ int tbv_umem_iova_to_addr(struct tbv_mr *mr, u64 iova, size_t len,
 		return -EINVAL;
 	if (iova < mr->virt_addr || iova_end > mr_iova_end)
 		return -EFAULT;
+	if (mr->dmabuf) {
+		/* DMA-BUF MRs address the buffer from its mapped iova; the
+		 * caller copies through the exporter's mapping. */
+		*addr_out = iova - mr->virt_addr;
+		return 0;
+	}
 	if (check_add_overflow(mr->start, iova - mr->virt_addr, &addr))
 		return -EINVAL;
 
@@ -377,6 +383,8 @@ int tbv_umem_copy_from_iova(struct tbv_mr *mr, u64 iova,
 	ret = tbv_umem_iova_to_addr(mr, iova, len, &addr);
 	if (ret)
 		return ret;
+	if (mr->dmabuf)
+		return tbv_dmabuf_copy_from(mr->dmabuf, addr, dst, len);
 
 	ret = tbv_mr_copy_pages(mr, ib_umem_offset(mr->umem) + addr - mr->start,
 				dst, len, false);
@@ -602,8 +610,14 @@ struct ib_mr *tbv_reg_user_mr_dmabuf(struct ib_pd *pd, u64 offset,
 	if (dmah)
 		return ERR_PTR(-EOPNOTSUPP);
 #endif
+	/* IB_ACCESS_REMOTE_READ is accepted because RCCL registers its DMA-BUF
+	 * MRs with LOCAL_WRITE|REMOTE_WRITE|REMOTE_READ and aborts the whole
+	 * communicator if registration is refused. The DMA-BUF data path itself
+	 * is write-only (RDMA READ posting is still rejected in dmabuf mode in
+	 * ibdev.c); the flag only makes the registration succeed. */
 	if (!tbv_dmabuf_verbs_enabled() ||
-	    access & ~(IB_ACCESS_LOCAL_WRITE | IB_ACCESS_REMOTE_WRITE))
+	    access & ~(IB_ACCESS_LOCAL_WRITE | IB_ACCESS_REMOTE_WRITE |
+		       IB_ACCESS_REMOTE_READ))
 		return ERR_PTR(-EOPNOTSUPP);
 	if (!length || virt_addr % PAGE_SIZE ||
 	    check_add_overflow(virt_addr, length, &end) ||

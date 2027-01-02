@@ -21,6 +21,7 @@
 
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
+#include <linux/iosys-map.h>
 #include <linux/delay.h>
 #include <linux/hrtimer.h>
 #include <linux/io.h>
@@ -416,6 +417,32 @@ struct tbv_dmabuf_mr *tbv_dmabuf_import(struct ib_device *device, u64 offset,
 	mr->offset = offset;
 	mr->length = length;
 	return mr;
+}
+
+/* Read @len bytes at @offset (relative to the MR's mapped iova) out of the
+ * exported DMA-BUF into @dst. Used by the RDMA READ responder for DMA-BUF
+ * MRs; the exporter's vmap is the only CPU-accessible view of the memory. */
+int tbv_dmabuf_copy_from(struct tbv_dmabuf_mr *mr, u64 offset, void *dst,
+			 size_t len)
+{
+	struct dma_buf *db;
+	struct iosys_map map;
+	u64 end;
+	int ret;
+
+	if (!mr || !len)
+		return 0;
+	if (check_add_overflow(offset, (u64)len, &end) || end > mr->length)
+		return -EFAULT;
+	if (check_add_overflow(mr->offset, offset, &offset))
+		return -EFAULT;
+	db = mr->umem->attach->dmabuf;
+	ret = dma_buf_vmap_unlocked(db, &map);
+	if (ret)
+		return ret;
+	iosys_map_memcpy_from(dst, &map, offset, len);
+	dma_buf_vunmap_unlocked(db, &map);
+	return 0;
 }
 
 void tbv_dmabuf_release(struct tbv_dmabuf_mr *mr)

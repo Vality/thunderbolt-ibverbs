@@ -41,6 +41,8 @@ int tbv_dmabuf_handle_packet(struct tbv_state *state,
 struct tbv_dmabuf_mr *tbv_dmabuf_import(struct ib_device *device, u64 offset,
 				       u64 length, int fd, int access);
 void tbv_dmabuf_release(struct tbv_dmabuf_mr *mr);
+int tbv_dmabuf_copy_from(struct tbv_dmabuf_mr *mr, u64 offset, void *dst,
+			 size_t len);
 int tbv_dmabuf_submit(struct tbv_state *state, struct tbv_rail *rail,
 		       const struct tbv_native_data_header *hdr,
 		       const struct tbv_dmabuf_buffer *buffer, u8 retries,
